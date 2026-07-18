@@ -9,4 +9,4 @@ repos:
         # this hook's own test fixtures deliberately contain secret-shaped
         # strings to exercise the detector; excluded rather than commented
         # around so the fixtures stay realistic.
-        exclude: ^tests/(test_check_secrets|test_claude_hook_check_secrets)\.py$
+        exclude: ^tests/test_check_secrets\.py$
