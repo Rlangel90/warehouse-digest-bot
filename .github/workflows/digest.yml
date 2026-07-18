@@ -1,0 +1,76 @@
+name: Daily Digest
+
+# A single daily cron is enough here (unlike logistics-etl-pipeline's
+# dual-cron DST handling): a digest that lands an hour off from one DST
+# transition to the next isn't a correctness problem the way a data pipeline
+# race would be, so this repo doesn't need that pattern.
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Replay/backfill: resend the digest for this past date (YYYY-MM-DD). Leave blank for yesterday."
+        type: string
+        default: ""
+
+jobs:
+  send-digest:
+    runs-on: ubuntu-latest
+    # There's no standing warehouse or chat workspace behind this repo, so
+    # the whole stack is provisioned fresh each run purely to demonstrate the
+    # bot end to end on a schedule. A real deployment would point these same
+    # functions at a standing warehouse and a real incoming webhook instead.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: warehouse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Seed synthetic warehouse history
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/warehouse
+        run: python scripts/seed_warehouse.py --seed 42 --days 30
+
+      - name: Start mock chat webhook
+        run: |
+          nohup python -m mock_chat.server > mock_chat.log 2>&1 &
+          for i in $(seq 1 20); do
+            curl -sf http://localhost:8100/received > /dev/null && break
+            sleep 0.5
+          done
+
+      - name: Send digest
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/warehouse
+          CHAT_WEBHOOK_URL: http://localhost:8100/webhook
+        run: |
+          if [ -n "${{ github.event.inputs.date }}" ]; then
+            python send_digest.py --date "${{ github.event.inputs.date }}"
+          else
+            python send_digest.py
+          fi
+
+      - name: Show what the mock chat webhook received
+        run: curl -s http://localhost:8100/received
